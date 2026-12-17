@@ -44,10 +44,30 @@ snapshot/
 # Editor / IDE
 .vscode/
 .idea/
+.clangd
+.cache/
+.ccls-cache/
+.history/
 *.swp
 *.swo
 *~
 .DS_Store
+
+# Local build / toolchain artifacts outside build directories
+CMakeUserPresets.json
+*.o
+*.a
+*.so
+*.so.*
+*.d
+*.exe
+core
+core.*
+vgcore.*
+
+# Temporary / backup files
+*.tmp
+*.bak
 
 # Local environment
 .env
