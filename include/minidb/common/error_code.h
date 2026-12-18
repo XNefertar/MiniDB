@@ -32,8 +32,33 @@ enum class ErrorCode : std::uint16_t {
     kTypeError,
     kConstraintViolation,
 
+    // 4xxx 事务
+    kTxnAborted = 4000,
+    kWriteConflict,
+    kDeadlock,
+    kLockTimeout,
+    kTxnNotFound,
+    kTxnTooLarge,
+    kCrossShardTxnUnsupported,
+    kShardKeyRequired,
 
+    // 5xxx 网络
+    kConnectionClosed = 5000,
+    kInvalidFrame,
+    kUnimplementedMethod,
+    kOverloaded,
+    kUnsupportedVersion,
+
+    // 6xxx 分布式
+    kNotLeader = 6000,
+    kShardUnavailable,
+    kShardMoved,
+    kStaleRoutingTable,
+    kConfigVersionMismatch,
+    kRaftUnavailable,
+    kStateMachineDiverged,
 };
 
+} // namespace minidb::common
 
-}
+

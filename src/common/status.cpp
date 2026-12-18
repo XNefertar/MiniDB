@@ -52,6 +52,46 @@ std::string_view ErrorCodeName(ErrorCode code) noexcept {
             return "TypeError";
         case ErrorCode::kConstraintViolation:
             return "ConstraintViolation";
+        case ErrorCode::kTxnAborted:
+            return "TxnAborted";
+        case ErrorCode::kWriteConflict:
+            return "WriteConflict";
+        case ErrorCode::kDeadlock:
+            return "Deadlock";
+        case ErrorCode::kLockTimeout:
+            return "LockTimeout";
+        case ErrorCode::kTxnNotFound:
+            return "TxnNotFound";
+        case ErrorCode::kTxnTooLarge:
+            return "TxnTooLarge";
+        case ErrorCode::kCrossShardTxnUnsupported:
+            return "CrossShardTxnUnsupported";
+        case ErrorCode::kShardKeyRequired:
+            return "ShardKeyRequired";
+        case ErrorCode::kConnectionClosed:
+            return "ConnectionClosed";
+        case ErrorCode::kInvalidFrame:
+            return "InvalidFrame";
+        case ErrorCode::kUnimplementedMethod:
+            return "UnimplementedMethod";
+        case ErrorCode::kOverloaded:
+            return "Overloaded";
+        case ErrorCode::kUnsupportedVersion:
+            return "UnsupportedVersion";
+        case ErrorCode::kNotLeader:
+            return "NotLeader";
+        case ErrorCode::kShardUnavailable:
+            return "ShardUnavailable";
+        case ErrorCode::kShardMoved:
+            return "ShardMoved";
+        case ErrorCode::kStaleRoutingTable:
+            return "StaleRoutingTable";
+        case ErrorCode::kConfigVersionMismatch:
+            return "ConfigVersionMismatch";
+        case ErrorCode::kRaftUnavailable:
+            return "RaftUnavailable";
+        case ErrorCode::kStateMachineDiverged:
+            return "StateMachineDiverged";
     }
     return "Unknown";
 }

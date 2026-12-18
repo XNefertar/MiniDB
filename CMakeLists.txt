@@ -13,6 +13,7 @@ add_library(minidb_common STATIC
   src/common/config.cpp
   src/common/log.cpp
   src/common/crash_point.cpp
+  src/common/check.cpp
 )
 
 target_include_directories(minidb_common
@@ -46,6 +47,7 @@ if(BUILD_TESTING)
       tests/unit/common/config_test.cpp
       tests/unit/common/log_test.cpp
       tests/unit/common/crash_point_test.cpp
+      tests/unit/common/check_test.cpp
     )
     target_link_libraries(minidb_common_tests PRIVATE minidb_common GTest::gtest_main)
     add_test(NAME minidb_common_tests COMMAND minidb_common_tests)

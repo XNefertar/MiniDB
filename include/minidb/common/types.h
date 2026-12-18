@@ -1,8 +1,9 @@
 #pragma once
 
+#include <compare>
 #include <cstdint>
-#include <limits>
 #include <functional>
+#include <limits>
 
 namespace minidb::common {
 using PageIdValue = std::uint64_t;
@@ -38,7 +39,7 @@ struct PageId {
 
     static constexpr PageId Make(std::uint32_t file,
                                 std::uint32_t page) noexcept {
-        return PageId{(static_cast<std::uint64_t>(file) << 32) | page};                                
+        return PageId{(static_cast<std::uint64_t>(file) << 32) | page};
     }
 
     constexpr bool operator==(const PageId&) const noexcept = default;
@@ -55,5 +56,7 @@ struct RID {
 
 template <>
 struct std::hash<minidb::common::PageId> {
-    std::size_t operator()(const minidb::common::PageId& id) const noexcept;
+    std::size_t operator()(const minidb::common::PageId& id) const noexcept {
+        return std::hash<minidb::common::PageIdValue>{}(id.value);
+    }
 };
