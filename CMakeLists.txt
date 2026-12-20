@@ -32,6 +32,34 @@ target_compile_options(minidb_common
     -Wshadow
 )
 
+add_library(minidb_storage STATIC
+  src/storage/disk/disk_manager.cpp
+  src/storage/disk/io_backend.cpp
+  src/storage/disk/file_table.cpp
+  src/storage/disk/page_allocator.cpp
+  src/storage/disk/meta_format.cpp
+  src/storage/disk/meta_store.cpp
+  src/storage/disk/posix_disk_manager.cpp
+)
+
+target_include_directories(minidb_storage
+  PUBLIC
+    ${CMAKE_CURRENT_SOURCE_DIR}/include
+)
+
+target_compile_features(minidb_storage PUBLIC cxx_std_20)
+
+target_link_libraries(minidb_storage PUBLIC minidb_common)
+
+target_compile_options(minidb_storage
+  PRIVATE
+    -Wall
+    -Wextra
+    -Wpedantic
+    -Wconversion
+    -Wshadow
+)
+
 include(CTest)
 
 if(BUILD_TESTING)
@@ -51,6 +79,15 @@ if(BUILD_TESTING)
     )
     target_link_libraries(minidb_common_tests PRIVATE minidb_common GTest::gtest_main)
     add_test(NAME minidb_common_tests COMMAND minidb_common_tests)
+
+    add_executable(minidb_storage_tests
+      tests/unit/storage/disk_manager_open_test.cpp
+    )
+    target_include_directories(minidb_storage_tests PRIVATE
+      ${CMAKE_CURRENT_SOURCE_DIR}/src
+    )
+    target_link_libraries(minidb_storage_tests PRIVATE minidb_storage GTest::gtest_main)
+    add_test(NAME minidb_storage_tests COMMAND minidb_storage_tests)
   else()
     message(STATUS "GoogleTest not found; skipping common unit test target")
   endif()
