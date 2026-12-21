@@ -183,6 +183,7 @@ void SlottedPage::CompactRecords() noexcept {
         std::uint16_t length;
     };
 
+    // 收集存活记录
     std::vector<LiveEntry> entries;
     entries.reserve(header.slot_count);
     for (std::uint32_t i = 0; i < header.slot_count; ++i) {
@@ -193,6 +194,7 @@ void SlottedPage::CompactRecords() noexcept {
         entries.push_back(LiveEntry{i, slot.offset, slot.length});
     }
 
+    // 按原 offset 从高到低排序
     std::sort(entries.begin(), entries.end(),
               [](const LiveEntry& lhs, const LiveEntry& rhs) {
                   if (lhs.offset != rhs.offset) {
@@ -202,6 +204,7 @@ void SlottedPage::CompactRecords() noexcept {
               });
 
     std::size_t cursor = layout::kPageSize;
+    // 从页尾开始重排
     for (const auto& entry : entries) {
         const auto length = static_cast<std::size_t>(entry.length);
         cursor -= length;
