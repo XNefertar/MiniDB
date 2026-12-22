@@ -25,7 +25,8 @@ public:
     FileTable(const FileTable&) = delete;
     FileTable& operator=(const FileTable&) = delete;
 
-    common::Result<std::shared_ptr<DataFile>> OpenOrGet(std::uint32_t file_id);
+    common::Result<std::shared_ptr<DataFile>> OpenOrGet(
+        std::uint32_t file_id, bool create = true);
     common::Status CloseAll();
     common::Status SyncAllFiles();
 

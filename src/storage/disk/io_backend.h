@@ -26,6 +26,7 @@ public:
     virtual common::Status Pwrite(int fd,
                                   std::span<const std::uint8_t> data,
                                   std::uint64_t offset) = 0;
+    virtual common::Status Truncate(int fd, std::uint64_t size) = 0;
 
     virtual common::Status Fdatasync(int fd) = 0;
     virtual common::Status SyncDirectory(
@@ -51,6 +52,7 @@ public:
     common::Status Pwrite(int fd,
                           std::span<const std::uint8_t> data,
                           std::uint64_t offset) override;
+    common::Status Truncate(int fd, std::uint64_t size) override;
 
     common::Status Fdatasync(int fd) override;
     common::Status SyncDirectory(const std::filesystem::path& path) override;

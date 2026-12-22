@@ -6,7 +6,10 @@
 #include "meta_store.h"
 #include "page_allocator.h"
 
+#include <algorithm>
 #include <filesystem>
+#include <limits>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <system_error>
@@ -44,6 +47,33 @@ PageAllocatorState ToAllocatorState(const MetaSnapshot& snapshot) {
     }
     state.free_pages = snapshot.free_pages;
     return state;
+}
+
+MetaSnapshot ToMetaSnapshot(const PageAllocatorState& state,
+                            common::ShardId shard_id,
+                            std::uint64_t generation) {
+    MetaSnapshot snapshot;
+    snapshot.flags = 0;
+    snapshot.shard_id = shard_id;
+    snapshot.generation = generation;
+    snapshot.next_file_id = state.next_file_id;
+    snapshot.files.reserve(state.files.size());
+    for (const auto& file : state.files) {
+        snapshot.files.push_back(
+            MetaFileEntry{file.file_id, file.page_count});
+    }
+    snapshot.free_pages = state.free_pages;
+    return snapshot;
+}
+
+std::uint32_t FindFilePageCount(const PageAllocatorState& state,
+                                std::uint32_t file_id) {
+    for (const auto& file : state.files) {
+        if (file.file_id == file_id) {
+            return file.page_count;
+        }
+    }
+    return 0;
 }
 
 common::Status ValidateDataFiles(const DiskManagerOptions& options,
@@ -106,6 +136,54 @@ struct PosixDiskManager::Impl {
           file_table(opts.data_dir, &io),
           allocator() {}
 
+    common::Status EnsureOpenLocked() const {
+        if (closed) {
+            return common::Status::InvalidArgument(
+                "disk manager is closed");
+        }
+        return common::Status::Ok();
+    }
+
+    common::Status PersistStateLocked(const PageAllocatorState& state) {
+        if (meta_generation == std::numeric_limits<std::uint64_t>::max()) {
+            return common::Status::Error(
+                common::ErrorCode::kResourceExhausted,
+                "metadata generation overflow");
+        }
+        const auto snapshot =
+            ToMetaSnapshot(state, options.shard_id, meta_generation + 1);
+        const auto status = meta_store.Persist(snapshot);
+        if (status.ok()) {
+            meta_generation = snapshot.generation;
+        }
+        return status;
+    }
+
+    common::Result<std::shared_ptr<DataFile>> OpenFileLocked(
+        std::uint32_t file_id,
+        bool create) {
+        auto result = file_table.OpenOrGet(file_id, create);
+        if (!result.ok()) {
+            ++io_stats.io_errors;
+        }
+        return result;
+    }
+
+    common::Status ResizeFileLocked(const std::shared_ptr<DataFile>& file,
+                                    std::uint64_t required_size) {
+        auto status = io.Truncate(file->fd, required_size);
+        if (!status.ok()) {
+            ++io_stats.io_errors;
+            return status;
+        }
+        status = io.Fdatasync(file->fd);
+        ++io_stats.sync_ops;
+        if (!status.ok()) {
+            ++io_stats.io_errors;
+        }
+        return status;
+    }
+
     DiskManagerOptions options;
     PosixIoBackend io;
     MetaStore meta_store;
@@ -113,6 +191,7 @@ struct PosixDiskManager::Impl {
     PageAllocator allocator;
     mutable std::mutex mutex;
     PageIdStats io_stats;
+    std::uint64_t meta_generation{0};
     bool closed{false};
 };
 
@@ -169,6 +248,8 @@ common::Result<std::unique_ptr<DiskManager>> PosixDiskManager::Open(
         return loaded.status();
     }
 
+    impl.meta_generation = snapshot.generation;
+
     const auto restore_status =
         impl.allocator.Restore(ToAllocatorState(snapshot));
     if (!restore_status.ok()) {
@@ -184,46 +265,297 @@ common::Result<std::unique_ptr<DiskManager>> PosixDiskManager::Open(
     return result;
 }
 
-common::Result<Page> PosixDiskManager::ReadPage(common::PageId) {
-    // TODO: validate PageId, read 16 KiB page, verify checksum.
-    return common::Status::Error(
-        common::ErrorCode::kUnimplemented,
-        "PosixDiskManager::ReadPage is not implemented");
+common::Result<Page> PosixDiskManager::ReadPage(common::PageId id) {
+    auto& impl = *_impl;
+    std::shared_ptr<DataFile> file;
+    std::uint64_t offset = 0;
+    {
+        std::lock_guard lock(impl.mutex);
+        const auto open_status = impl.EnsureOpenLocked();
+        if (!open_status.ok()) {
+            return open_status;
+        }
+        const auto validate_status = impl.allocator.ValidateAllocated(id);
+        if (!validate_status.ok()) {
+            return validate_status;
+        }
+        auto open_result = impl.OpenFileLocked(id.file_id(),
+                                               /*create=*/false);
+        if (!open_result.ok()) {
+            return open_result.status();
+        }
+        file = std::move(open_result).value();
+        offset = static_cast<std::uint64_t>(id.page_no()) *
+                 static_cast<std::uint64_t>(kDiskPageSizeBytes);
+    }
+
+    Page page;
+    auto read_result = impl.io.Pread(file->fd, page.Data(), offset);
+    const bool io_failed = !read_result.ok();
+    const std::size_t bytes_read =
+        read_result.ok() ? read_result.value() : std::size_t{0};
+
+    {
+        std::lock_guard lock(impl.mutex);
+        ++impl.io_stats.read_ops;
+        if (io_failed || bytes_read != kDiskPageSizeBytes) {
+            ++impl.io_stats.io_errors;
+        }
+    }
+
+    if (io_failed) {
+        return read_result.status();
+    }
+    if (bytes_read != kDiskPageSizeBytes) {
+        return common::Status::Error(
+            common::ErrorCode::kPageCorrupted,
+            "short page read for page id " + std::to_string(id.value));
+    }
+    if (impl.options.verify_page_checksum && !page.VerifyChecksum()) {
+        return common::Status::Error(
+            common::ErrorCode::kPageCorrupted,
+            "page checksum mismatch for page id " +
+                std::to_string(id.value));
+    }
+    if (page.PageId() != id) {
+        return common::Status::Error(
+            common::ErrorCode::kPageCorrupted,
+            "page header id mismatch for page id " +
+                std::to_string(id.value));
+    }
+    if (page.Header().format_version != kPageFormatVersion) {
+        return common::Status::Error(
+            common::ErrorCode::kUnsupportedVersion,
+            "unsupported page format version for page id " +
+                std::to_string(id.value));
+    }
+    return page;
 }
 
-common::Status PosixDiskManager::WritePage(common::PageId, const Page&) {
-    // TODO: validate PageId and write 16 KiB page with pwrite.
-    return common::Status::Error(
-        common::ErrorCode::kUnimplemented,
-        "PosixDiskManager::WritePage is not implemented");
+common::Status PosixDiskManager::WritePage(common::PageId id,
+                                           const Page& page) {
+    auto& impl = *_impl;
+    std::shared_ptr<DataFile> file;
+    std::uint64_t offset = 0;
+    {
+        std::lock_guard lock(impl.mutex);
+        const auto open_status = impl.EnsureOpenLocked();
+        if (!open_status.ok()) {
+            return open_status;
+        }
+        const auto validate_status = impl.allocator.ValidateAllocated(id);
+        if (!validate_status.ok()) {
+            return validate_status;
+        }
+        if (page.PageId() != id) {
+            return common::Status::InvalidArgument(
+                "page header page_id does not match target page id");
+        }
+        if (page.Header().format_version != kPageFormatVersion) {
+            return common::Status::Error(
+                common::ErrorCode::kUnsupportedVersion,
+                "unsupported page format version");
+        }
+        if (impl.options.verify_page_checksum && !page.VerifyChecksum()) {
+            return common::Status::Error(
+                common::ErrorCode::kPageCorrupted,
+                "page checksum mismatch for page id " +
+                    std::to_string(id.value));
+        }
+        auto open_result = impl.OpenFileLocked(id.file_id(),
+                                               /*create=*/false);
+        if (!open_result.ok()) {
+            return open_result.status();
+        }
+        file = std::move(open_result).value();
+        offset = static_cast<std::uint64_t>(id.page_no()) *
+                 static_cast<std::uint64_t>(kDiskPageSizeBytes);
+    }
+
+    const auto status = impl.io.Pwrite(file->fd, page.Data(), offset);
+    {
+        std::lock_guard lock(impl.mutex);
+        ++impl.io_stats.write_ops;
+        if (!status.ok()) {
+            ++impl.io_stats.io_errors;
+        }
+    }
+    return status;
 }
 
 common::Result<common::PageId> PosixDiskManager::AllocatePage() {
-    // TODO: allocate/reuse page and return its PageId.
-    return common::Status::Error(
-        common::ErrorCode::kUnimplemented,
-        "PosixDiskManager::AllocatePage is not implemented");
+    auto& impl = *_impl;
+    std::lock_guard lock(impl.mutex);
+    const auto open_status = impl.EnsureOpenLocked();
+    if (!open_status.ok()) {
+        return open_status;
+    }
+
+    auto before_result = impl.allocator.Snapshot();
+    if (!before_result.ok()) {
+        return before_result.status();
+    }
+    PageAllocatorState before = std::move(before_result).value();
+
+    auto allocated = impl.allocator.Allocate();
+    if (!allocated.ok()) {
+        return allocated.status();
+    }
+    const auto page_id = allocated.value();
+
+    const auto old_page_count =
+        FindFilePageCount(before, page_id.file_id());
+    const auto new_page_count = std::max(
+        old_page_count,
+        static_cast<std::uint32_t>(page_id.page_no() + 1u));
+    const bool extended = new_page_count > old_page_count;
+
+    std::shared_ptr<DataFile> file;
+    if (extended) {
+        auto open_result = impl.OpenFileLocked(page_id.file_id(),
+                                               /*create=*/true);
+        if (!open_result.ok()) {
+            (void)impl.allocator.Restore(std::move(before));
+            return open_result.status();
+        }
+        file = std::move(open_result).value();
+        const auto required_size =
+            static_cast<std::uint64_t>(new_page_count) *
+            static_cast<std::uint64_t>(kDiskPageSizeBytes);
+        const auto resize_status =
+            impl.ResizeFileLocked(file, required_size);
+        if (!resize_status.ok()) {
+            (void)impl.allocator.Restore(std::move(before));
+            return resize_status;
+        }
+    }
+
+    auto after_result = impl.allocator.Snapshot();
+    if (!after_result.ok()) {
+        if (extended) {
+            const auto rollback_size =
+                static_cast<std::uint64_t>(old_page_count) *
+                static_cast<std::uint64_t>(kDiskPageSizeBytes);
+            (void)impl.io.Truncate(file->fd, rollback_size);
+        }
+        (void)impl.allocator.Restore(std::move(before));
+        return after_result.status();
+    }
+    const auto persist_status =
+        impl.PersistStateLocked(after_result.value());
+    if (!persist_status.ok()) {
+        if (extended) {
+            const auto rollback_size =
+                static_cast<std::uint64_t>(old_page_count) *
+                static_cast<std::uint64_t>(kDiskPageSizeBytes);
+            (void)impl.io.Truncate(file->fd, rollback_size);
+        }
+        (void)impl.allocator.Restore(std::move(before));
+        return persist_status;
+    }
+    return page_id;
 }
 
-common::Status PosixDiskManager::FreePage(common::PageId) {
-    // TODO: return page to allocator free list.
-    return common::Status::Error(
-        common::ErrorCode::kUnimplemented,
-        "PosixDiskManager::FreePage is not implemented");
+common::Status PosixDiskManager::FreePage(common::PageId id) {
+    auto& impl = *_impl;
+    std::lock_guard lock(impl.mutex);
+    const auto open_status = impl.EnsureOpenLocked();
+    if (!open_status.ok()) {
+        return open_status;
+    }
+
+    auto before_result = impl.allocator.Snapshot();
+    if (!before_result.ok()) {
+        return before_result.status();
+    }
+    PageAllocatorState before = std::move(before_result).value();
+
+    const auto free_status = impl.allocator.Free(id);
+    if (!free_status.ok()) {
+        return free_status;
+    }
+
+    auto after_result = impl.allocator.Snapshot();
+    if (!after_result.ok()) {
+        (void)impl.allocator.Restore(std::move(before));
+        return after_result.status();
+    }
+    const auto persist_status =
+        impl.PersistStateLocked(after_result.value());
+    if (!persist_status.ok()) {
+        (void)impl.allocator.Restore(std::move(before));
+        return persist_status;
+    }
+    return common::Status::Ok();
 }
 
-common::Status PosixDiskManager::SyncFile(std::uint32_t) {
-    // TODO: fdatasync the specified data file.
-    return common::Status::Error(
-        common::ErrorCode::kUnimplemented,
-        "PosixDiskManager::SyncFile is not implemented");
+common::Status PosixDiskManager::SyncFile(std::uint32_t file_id) {
+    auto& impl = *_impl;
+    if (file_id == 0) {
+        return common::Status::InvalidArgument(
+            "data file id must be non-zero");
+    }
+
+    std::shared_ptr<DataFile> file;
+    {
+        std::lock_guard lock(impl.mutex);
+        const auto open_status = impl.EnsureOpenLocked();
+        if (!open_status.ok()) {
+            return open_status;
+        }
+        auto state_result = impl.allocator.Snapshot();
+        if (!state_result.ok()) {
+            return state_result.status();
+        }
+        bool known = false;
+        for (const auto& entry : state_result.value().files) {
+            if (entry.file_id == file_id) {
+                known = true;
+                break;
+            }
+        }
+        if (!known) {
+            return common::Status::InvalidArgument(
+                "unknown data file id " + std::to_string(file_id));
+        }
+        auto open_result = impl.OpenFileLocked(file_id, /*create=*/false);
+        if (!open_result.ok()) {
+            return open_result.status();
+        }
+        file = std::move(open_result).value();
+    }
+
+    const auto status = impl.io.Fdatasync(file->fd);
+    {
+        std::lock_guard lock(impl.mutex);
+        ++impl.io_stats.sync_ops;
+        if (!status.ok()) {
+            ++impl.io_stats.io_errors;
+        }
+    }
+    return status;
 }
 
 common::Status PosixDiskManager::SyncAll() {
-    // TODO: sync data files and persist allocator metadata.
-    return common::Status::Error(
-        common::ErrorCode::kUnimplemented,
-        "PosixDiskManager::SyncAll is not implemented");
+    auto& impl = *_impl;
+    std::lock_guard lock(impl.mutex);
+    const auto open_status = impl.EnsureOpenLocked();
+    if (!open_status.ok()) {
+        return open_status;
+    }
+
+    const auto sync_status = impl.file_table.SyncAllFiles();
+    ++impl.io_stats.sync_ops;
+    if (!sync_status.ok()) {
+        ++impl.io_stats.io_errors;
+        return sync_status;
+    }
+
+    auto state_result = impl.allocator.Snapshot();
+    if (!state_result.ok()) {
+        return state_result.status();
+    }
+    return impl.PersistStateLocked(state_result.value());
 }
 
 common::Result<PageIdStats> PosixDiskManager::Stats() const {
@@ -249,11 +581,75 @@ common::Status PosixDiskManager::Close() {
     return _impl->file_table.CloseAll();
 }
 
-common::Status PosixDiskManager::ClaimPageForRecovery(common::PageId) {
-    // TODO: claim page and remove it from free list.
-    return common::Status::Error(
-        common::ErrorCode::kUnimplemented,
-        "PosixDiskManager::ClaimPageForRecovery is not implemented");
+common::Status PosixDiskManager::ClaimPageForRecovery(common::PageId id) {
+    auto& impl = *_impl;
+    std::lock_guard lock(impl.mutex);
+    const auto open_status = impl.EnsureOpenLocked();
+    if (!open_status.ok()) {
+        return open_status;
+    }
+
+    auto before_result = impl.allocator.Snapshot();
+    if (!before_result.ok()) {
+        return before_result.status();
+    }
+    PageAllocatorState before = std::move(before_result).value();
+    const auto old_page_count = FindFilePageCount(before, id.file_id());
+
+    const auto claim_status = impl.allocator.ClaimForRecovery(id);
+    if (!claim_status.ok()) {
+        return claim_status;
+    }
+
+    const auto new_page_count = std::max(
+        old_page_count,
+        static_cast<std::uint32_t>(id.page_no() + 1u));
+    const bool extended = new_page_count > old_page_count;
+
+    std::shared_ptr<DataFile> file;
+    if (extended) {
+        auto open_result = impl.OpenFileLocked(id.file_id(),
+                                               /*create=*/true);
+        if (!open_result.ok()) {
+            (void)impl.allocator.Restore(std::move(before));
+            return open_result.status();
+        }
+        file = std::move(open_result).value();
+        const auto required_size =
+            static_cast<std::uint64_t>(new_page_count) *
+            static_cast<std::uint64_t>(kDiskPageSizeBytes);
+        const auto resize_status =
+            impl.ResizeFileLocked(file, required_size);
+        if (!resize_status.ok()) {
+            (void)impl.allocator.Restore(std::move(before));
+            return resize_status;
+        }
+    }
+
+    auto after_result = impl.allocator.Snapshot();
+    if (!after_result.ok()) {
+        if (extended) {
+            const auto rollback_size =
+                static_cast<std::uint64_t>(old_page_count) *
+                static_cast<std::uint64_t>(kDiskPageSizeBytes);
+            (void)impl.io.Truncate(file->fd, rollback_size);
+        }
+        (void)impl.allocator.Restore(std::move(before));
+        return after_result.status();
+    }
+    const auto persist_status =
+        impl.PersistStateLocked(after_result.value());
+    if (!persist_status.ok()) {
+        if (extended) {
+            const auto rollback_size =
+                static_cast<std::uint64_t>(old_page_count) *
+                static_cast<std::uint64_t>(kDiskPageSizeBytes);
+            (void)impl.io.Truncate(file->fd, rollback_size);
+        }
+        (void)impl.allocator.Restore(std::move(before));
+        return persist_status;
+    }
+    return common::Status::Ok();
 }
 
 }  // namespace minidb::storage::internal

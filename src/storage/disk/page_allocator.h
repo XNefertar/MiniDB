@@ -33,6 +33,8 @@ public:
     common::Result<common::PageId> Allocate();
     common::Status Free(common::PageId id);
     common::Status ClaimForRecovery(common::PageId id);
+    common::Status ValidateAllocated(common::PageId id,
+                                     bool reject_free = true) const;
 
     common::Result<PageAllocatorState> Snapshot() const;
     common::Status Restore(PageAllocatorState state);

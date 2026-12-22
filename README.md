@@ -2,7 +2,7 @@
 
 MiniDB 是一个从零设计的分布式关系型数据库系统，目标是在 C++20 / Linux 环境下实现完整的数据库内核与分布式复制、分片查询能力。
 
-> 当前状态：**Phase 0 架构设计完成，Phase 1 基础存储引擎开发中**。已完成 `common` 基础模块（Status/Result、CRC32C、Clock、Config、Logger、CrashPoint 等）、DiskManager 打开/元数据生命周期、Page 布局与 Slotted Page；DiskManager 页级操作、Buffer Pool、Record/TableHeap、B+Tree、WAL 与恢复尚待实现。
+> 当前状态：**Phase 0 架构设计完成，Phase 1 基础存储引擎开发中**。已完成 `common` 基础模块（Status/Result、CRC32C、Clock、Config、Logger、CrashPoint 等）、DiskManager 页读写/分配释放/同步/恢复认领、Page 布局与 Slotted Page；Buffer Pool、Record/TableHeap、B+Tree、WAL 与恢复尚待实现。
 
 ## 项目目标
 

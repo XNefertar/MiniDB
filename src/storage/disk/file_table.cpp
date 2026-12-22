@@ -34,7 +34,7 @@ FileTable::~FileTable() {
 }
 
 common::Result<std::shared_ptr<DataFile>> FileTable::OpenOrGet(
-    std::uint32_t file_id) {
+    std::uint32_t file_id, bool create) {
     if (file_id == 0) {
         return common::Status::InvalidArgument(
             "data file id must be non-zero");
@@ -50,7 +50,7 @@ common::Result<std::shared_ptr<DataFile>> FileTable::OpenOrGet(
 
     const auto path = DataFilePath(_impl->root_dir, file_id);
     auto open_result =
-        _impl->io->OpenFile(path, /*create=*/true, /*read_only=*/false);
+        _impl->io->OpenFile(path, create, /*read_only=*/false);
     if (!open_result.ok()) {
         return open_result.status();
     }

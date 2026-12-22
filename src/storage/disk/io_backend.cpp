@@ -149,6 +149,27 @@ common::Status PosixIoBackend::Pwrite(int fd,
     return common::Status::Ok();
 }
 
+common::Status PosixIoBackend::Truncate(int fd, std::uint64_t size) {
+    if (fd < 0) {
+        return common::Status::InvalidArgument("invalid file descriptor");
+    }
+    const auto max_size = static_cast<std::uint64_t>(
+        std::numeric_limits<off_t>::max());
+    if (size > max_size) {
+        return common::Status::InvalidArgument("truncate size overflow");
+    }
+
+    int result = -1;
+    do {
+        result = ::ftruncate(fd, static_cast<off_t>(size));
+    } while (result != 0 && errno == EINTR);
+
+    if (result != 0) {
+        return FdError("ftruncate failed", fd, errno);
+    }
+    return common::Status::Ok();
+}
+
 common::Status PosixIoBackend::Fdatasync(int fd) {
     if (fd < 0) {
         return common::Status::InvalidArgument("invalid file descriptor");

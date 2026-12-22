@@ -84,6 +84,7 @@ if(BUILD_TESTING)
 
     add_executable(minidb_storage_tests
       tests/unit/storage/disk_manager_open_test.cpp
+      tests/unit/storage/disk_manager_io_test.cpp
       tests/unit/storage/page_test.cpp
       tests/unit/storage/slotted_page_test.cpp
     )

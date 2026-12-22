@@ -188,6 +188,46 @@ common::Status PageAllocator::ClaimForRecovery(common::PageId id) {
     return common::Status::Ok();
 }
 
+common::Status PageAllocator::ValidateAllocated(common::PageId id,
+                                               bool reject_free) const {
+    if (!id.valid()) {
+        return common::Status::InvalidArgument("invalid page id");
+    }
+    if (id.file_id() == 0) {
+        return common::Status::InvalidArgument(
+            "page id has zero file_id");
+    }
+    if (id.page_no() >= kMaxPagesPerFile) {
+        return common::Status::InvalidArgument(
+            "page number exceeds per-file page limit");
+    }
+
+    const FileAllocationInfo* target = nullptr;
+    for (const auto& file : _impl->state.files) {
+        if (file.file_id == id.file_id()) {
+            target = &file;
+            break;
+        }
+    }
+    if (target == nullptr) {
+        return common::Status::InvalidArgument(
+            "page id references unknown data file");
+    }
+    if (id.page_no() >= target->page_count) {
+        return common::Status::InvalidArgument(
+            "page id is beyond allocated file range");
+    }
+    if (reject_free) {
+        const auto& free_pages = _impl->state.free_pages;
+        if (std::find(free_pages.begin(), free_pages.end(), id) !=
+            free_pages.end()) {
+            return common::Status::InvalidArgument(
+                "page id is on the free list");
+        }
+    }
+    return common::Status::Ok();
+}
+
 common::Result<PageAllocatorState> PageAllocator::Snapshot() const {
     return _impl->state;
 }
