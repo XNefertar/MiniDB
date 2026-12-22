@@ -42,6 +42,9 @@ add_library(minidb_storage STATIC
   src/storage/disk/posix_disk_manager.cpp
   src/storage/page/page.cpp
   src/storage/page/slotted_page.cpp
+  src/storage/buffer/clock_replacer.cpp
+  src/storage/buffer/page_guard.cpp
+  src/storage/buffer/buffer_pool_manager.cpp
 )
 
 target_include_directories(minidb_storage
@@ -87,6 +90,7 @@ if(BUILD_TESTING)
       tests/unit/storage/disk_manager_io_test.cpp
       tests/unit/storage/page_test.cpp
       tests/unit/storage/slotted_page_test.cpp
+      tests/unit/storage/buffer_pool_manager_test.cpp
     )
     target_include_directories(minidb_storage_tests PRIVATE
       ${CMAKE_CURRENT_SOURCE_DIR}/src
