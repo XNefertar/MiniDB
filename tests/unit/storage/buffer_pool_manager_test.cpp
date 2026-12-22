@@ -33,34 +33,34 @@ public:
     void AddPage(common::PageId id) {
         Page page;
         page.Init(PageType::kData, id);
-        std::lock_guard<std::mutex> lock(mutex_);
-        pages_[id] = page;
+        std::lock_guard<std::mutex> lock(_mutex);
+        _pages[id] = page;
     }
 
     void SetFailRead(common::PageId id) {
-        std::lock_guard<std::mutex> lock(mutex_);
-        fail_read_ids_.insert(id);
+        std::lock_guard<std::mutex> lock(_mutex);
+        _fail_read_ids.insert(id);
     }
 
     void ClearFailReads() {
-        std::lock_guard<std::mutex> lock(mutex_);
-        fail_read_ids_.clear();
+        std::lock_guard<std::mutex> lock(_mutex);
+        _fail_read_ids.clear();
     }
 
     void RecordEvent(std::string event) {
-        std::lock_guard<std::mutex> lock(event_mutex_);
-        events_.push_back(std::move(event));
+        std::lock_guard<std::mutex> lock(_event_mutex);
+        _events.push_back(std::move(event));
     }
 
     std::vector<std::string> Events() const {
-        std::lock_guard<std::mutex> lock(event_mutex_);
-        return events_;
+        std::lock_guard<std::mutex> lock(_event_mutex);
+        return _events;
     }
 
     std::optional<Page> PeekPage(common::PageId id) const {
-        std::lock_guard<std::mutex> lock(mutex_);
-        auto it = pages_.find(id);
-        if (it == pages_.end()) {
+        std::lock_guard<std::mutex> lock(_mutex);
+        auto it = _pages.find(id);
+        if (it == _pages.end()) {
             return std::nullopt;
         }
         return it->second;
@@ -77,13 +77,13 @@ public:
         if (delay > 0) {
             std::this_thread::sleep_for(std::chrono::milliseconds(delay));
         }
-        std::lock_guard<std::mutex> lock(mutex_);
-        if (fail_read_ids_.contains(id)) {
+        std::lock_guard<std::mutex> lock(_mutex);
+        if (_fail_read_ids.contains(id)) {
             return common::Status::Error(common::ErrorCode::kIOError,
                                          "injected read failure");
         }
-        auto it = pages_.find(id);
-        if (it == pages_.end()) {
+        auto it = _pages.find(id);
+        if (it == _pages.end()) {
             return common::Status::NotFound("page not found");
         }
         return it->second;
@@ -96,25 +96,25 @@ public:
             return common::Status::IOError("injected write failure");
         }
         RecordEvent("write");
-        std::lock_guard<std::mutex> lock(mutex_);
-        pages_[id] = page;
+        std::lock_guard<std::mutex> lock(_mutex);
+        _pages[id] = page;
         return common::Status::Ok();
     }
 
     common::Result<common::PageId> AllocatePage() override {
         const std::uint32_t page_no =
-            next_page_no_.fetch_add(1, std::memory_order_relaxed);
+            _next_page_no.fetch_add(1, std::memory_order_relaxed);
         const common::PageId id = common::PageId::Make(1, page_no);
         Page page;
         page.Init(PageType::kData, id);
-        std::lock_guard<std::mutex> lock(mutex_);
-        pages_[id] = page;
+        std::lock_guard<std::mutex> lock(_mutex);
+        _pages[id] = page;
         return id;
     }
 
     common::Status FreePage(common::PageId id) override {
-        std::lock_guard<std::mutex> lock(mutex_);
-        freed_pages_.push_back(id);
+        std::lock_guard<std::mutex> lock(_mutex);
+        _freed_pages.push_back(id);
         return common::Status::Ok();
     }
 
@@ -126,8 +126,8 @@ public:
     common::Result<PageIdStats> Stats() const override {
         PageIdStats stats;
         {
-            std::lock_guard<std::mutex> lock(mutex_);
-            stats.total_pages = static_cast<std::uint64_t>(pages_.size());
+            std::lock_guard<std::mutex> lock(_mutex);
+            stats.total_pages = static_cast<std::uint64_t>(_pages.size());
         }
         stats.allocated_pages = stats.total_pages;
         stats.read_ops = read_ops.load();
@@ -141,14 +141,14 @@ public:
     }
 
 private:
-    mutable std::mutex mutex_;
-    std::unordered_map<common::PageId, Page> pages_;
-    std::unordered_set<common::PageId> fail_read_ids_;
-    std::vector<common::PageId> freed_pages_;
-    std::atomic<std::uint32_t> next_page_no_{100};
+    mutable std::mutex _mutex;
+    std::unordered_map<common::PageId, Page> _pages;
+    std::unordered_set<common::PageId> _fail_read_ids;
+    std::vector<common::PageId> _freed_pages;
+    std::atomic<std::uint32_t> _next_page_no{100};
 
-    mutable std::mutex event_mutex_;
-    std::vector<std::string> events_;
+    mutable std::mutex _event_mutex;
+    std::vector<std::string> _events;
 };
 
 class TempDir {
@@ -158,21 +158,21 @@ public:
         const auto stamp = std::chrono::steady_clock::now()
                                .time_since_epoch()
                                .count();
-        path_ = std::filesystem::temp_directory_path() /
+        _path = std::filesystem::temp_directory_path() /
                 ("minidb_bpm_" + std::to_string(stamp) + "_" +
                  std::to_string(counter.fetch_add(1)));
-        std::filesystem::create_directories(path_);
+        std::filesystem::create_directories(_path);
     }
 
     ~TempDir() {
         std::error_code ec;
-        std::filesystem::remove_all(path_, ec);
+        std::filesystem::remove_all(_path, ec);
     }
 
-    const std::filesystem::path& Path() const { return path_; }
+    const std::filesystem::path& Path() const { return _path; }
 
 private:
-    std::filesystem::path path_;
+    std::filesystem::path _path;
 };
 
 DiskManagerOptions MakeOptions(const std::filesystem::path& data_dir) {

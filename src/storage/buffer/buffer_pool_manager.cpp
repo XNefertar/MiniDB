@@ -7,37 +7,37 @@ namespace minidb::storage {
 
 BufferPoolManager::BufferPoolManager(std::size_t num_frames, DiskManager* disk,
                                      WalFlushCallback wal_flush)
-    : replacer_(num_frames),
-      disk_(disk),
-      wal_flush_(std::move(wal_flush)) {
+    : _replacer(num_frames),
+      _disk(disk),
+      _wal_flush(std::move(wal_flush)) {
     constexpr std::size_t kMaxFrames =
         std::numeric_limits<common::FrameId>::max();
-    if (disk_ == nullptr || num_frames == 0 || num_frames > kMaxFrames) {
-        valid_ = false;
+    if (_disk == nullptr || num_frames == 0 || num_frames > kMaxFrames) {
+        _valid = false;
         return;
     }
-    frames_.reserve(num_frames);
-    free_list_.reserve(num_frames);
+    _frames.reserve(num_frames);
+    _free_list.reserve(num_frames);
     for (std::size_t i = 0; i < num_frames; ++i) {
-        frames_.push_back(std::make_unique<Frame>());
-        free_list_.push_back(static_cast<common::FrameId>(i));
+        _frames.push_back(std::make_unique<Frame>());
+        _free_list.push_back(static_cast<common::FrameId>(i));
     }
-    valid_ = true;
+    _valid = true;
 }
 
 bool BufferPoolManager::SelectVictimLocked(
     bool allow_dirty, common::FrameId& out_frame) noexcept {
-    for (std::size_t attempt = 0; attempt < frames_.size(); ++attempt) {
+    for (std::size_t attempt = 0; attempt < _frames.size(); ++attempt) {
         common::FrameId frame_id = common::kInvalidFrameId;
-        if (!replacer_.Victim(&frame_id)) {
+        if (!_replacer.Victim(&frame_id)) {
             return false;
         }
-        Frame& frame = *frames_[frame_id];
+        Frame& frame = *_frames[frame_id];
         if (frame.pin_count != 0 || frame.loading) {
             continue;
         }
         if (!allow_dirty && frame.dirty) {
-            replacer_.Unpin(frame_id);
+            _replacer.Unpin(frame_id);
             continue;
         }
         out_frame = frame_id;
@@ -53,15 +53,15 @@ bool BufferPoolManager::ReserveFrameForLoadLocked(
     old_id = common::PageId{};
     old_dirty = false;
 
-    if (!free_list_.empty()) {
-        out_frame = free_list_.back();
-        free_list_.pop_back();
-        Frame& frame = *frames_[out_frame];
+    if (!_free_list.empty()) {
+        out_frame = _free_list.back();
+        _free_list.pop_back();
+        Frame& frame = *_frames[out_frame];
         frame.loading = true;
         frame.pin_count = 1;
         frame.dirty = false;
         frame.page_id = common::PageId{};
-        page_table_[new_id] = out_frame;
+        _page_table[new_id] = out_frame;
         return true;
     }
 
@@ -69,33 +69,33 @@ bool BufferPoolManager::ReserveFrameForLoadLocked(
     if (!SelectVictimLocked(/*allow_dirty=*/true, victim)) {
         return false;
     }
-    Frame& frame = *frames_[victim];
+    Frame& frame = *_frames[victim];
     old_id = frame.page_id;
     old_dirty = frame.dirty;
     frame.loading = true;
     frame.pin_count = 1;
     out_frame = victim;
-    page_table_[new_id] = out_frame;
+    _page_table[new_id] = out_frame;
     return true;
 }
 
 common::Status BufferPoolManager::WriteBackPage(common::PageId id,
                                                 const Page& page) {
-    if (wal_flush_ && page.PageLsn() > 0) {
-        const common::Status status = wal_flush_(page.PageLsn());
+    if (_wal_flush && page.PageLsn() > 0) {
+        const common::Status status = _wal_flush(page.PageLsn());
         if (!status.ok()) {
-            std::lock_guard<std::mutex> lock(table_mutex_);
-            ++wal_flush_failures_;
+            std::lock_guard<std::mutex> lock(_table_mutex);
+            ++_wal_flush_failures;
             return status;
         }
     }
     Page snapshot = page;
     snapshot.ClearDirty();
     snapshot.UpdateChecksum();
-    const common::Status status = disk_->WritePage(id, snapshot);
+    const common::Status status = _disk->WritePage(id, snapshot);
     if (!status.ok()) {
-        std::lock_guard<std::mutex> lock(table_mutex_);
-        ++io_errors_;
+        std::lock_guard<std::mutex> lock(_table_mutex);
+        ++_io_errors;
     }
     return status;
 }
@@ -117,19 +117,19 @@ common::Result<PageGuard> BufferPoolManager::FetchPage(
         bool victim_was_dirty = false;
 
         {
-            std::unique_lock<std::mutex> lock(table_mutex_);
-            auto it = page_table_.find(id);
-            if (it != page_table_.end()) {
+            std::unique_lock<std::mutex> lock(_table_mutex);
+            auto it = _page_table.find(id);
+            if (it != _page_table.end()) {
                 frame_id = it->second;
-                Frame& frame = *frames_[frame_id];
+                Frame& frame = *_frames[frame_id];
                 if (frame.loading) {
-                    load_cv_.wait(lock);
+                    _load_cv.wait(lock);
                     continue;
                 }
                 ++frame.pin_count;
-                replacer_.Pin(frame_id);
-                replacer_.SetReferenced(frame_id);
-                ++cache_hits_;
+                _replacer.Pin(frame_id);
+                _replacer.SetReferenced(frame_id);
+                ++_cache_hits;
             } else {
                 if (!ReserveFrameForLoadLocked(id, frame_id, victim_id,
                                                victim_was_dirty)) {
@@ -138,12 +138,12 @@ common::Result<PageGuard> BufferPoolManager::FetchPage(
                         "all buffer pool frames are pinned");
                 }
                 do_load = true;
-                ++cache_misses_;
+                ++_cache_misses;
             }
         }
 
         if (do_load) {
-            Frame& frame = *frames_[frame_id];
+            Frame& frame = *_frames[frame_id];
             common::Status status = common::Status::Ok();
             bool victim_flushed = false;
 
@@ -153,19 +153,19 @@ common::Result<PageGuard> BufferPoolManager::FetchPage(
                     victim_flushed = true;
                     frame.page.ClearDirty();
                     frame.page.UpdateChecksum();
-                    std::lock_guard<std::mutex> lock(table_mutex_);
+                    std::lock_guard<std::mutex> lock(_table_mutex);
                     frame.dirty = false;
-                    ++pages_flushed_;
+                    ++_pages_flushed;
                 }
             }
 
             Page loaded_page;
             if (status.ok()) {
-                auto read_result = disk_->ReadPage(id);
+                auto read_result = _disk->ReadPage(id);
                 if (!read_result.ok()) {
                     status = read_result.status();
-                    std::lock_guard<std::mutex> lock(table_mutex_);
-                    ++io_errors_;
+                    std::lock_guard<std::mutex> lock(_table_mutex);
+                    ++_io_errors;
                 } else {
                     loaded_page = std::move(read_result).value();
                     if (loaded_page.IsDirty()) {
@@ -177,14 +177,14 @@ common::Result<PageGuard> BufferPoolManager::FetchPage(
 
             bool install_failed = false;
             {
-                std::lock_guard<std::mutex> lock(table_mutex_);
-                Frame& locked_frame = *frames_[frame_id];
+                std::lock_guard<std::mutex> lock(_table_mutex);
+                Frame& locked_frame = *_frames[frame_id];
                 if (status.ok()) {
                     if (victim_id.valid()) {
-                        auto old_it = page_table_.find(victim_id);
-                        if (old_it != page_table_.end() &&
+                        auto old_it = _page_table.find(victim_id);
+                        if (old_it != _page_table.end() &&
                             old_it->second == frame_id) {
-                            page_table_.erase(old_it);
+                            _page_table.erase(old_it);
                         }
                     }
                     locked_frame.page = std::move(loaded_page);
@@ -192,20 +192,20 @@ common::Result<PageGuard> BufferPoolManager::FetchPage(
                     locked_frame.dirty = false;
                     locked_frame.loading = false;
                     locked_frame.pin_count = 1;
-                    replacer_.SetReferenced(frame_id);
+                    _replacer.SetReferenced(frame_id);
                     if (victim_id.valid()) {
-                        ++evictions_;
+                        ++_evictions;
                     }
-                    load_cv_.notify_all();
+                    _load_cv.notify_all();
                 } else {
                     install_failed = true;
-                    auto new_it = page_table_.find(id);
-                    if (new_it != page_table_.end() &&
+                    auto new_it = _page_table.find(id);
+                    if (new_it != _page_table.end() &&
                         new_it->second == frame_id) {
-                        page_table_.erase(new_it);
+                        _page_table.erase(new_it);
                     }
                     if (victim_id.valid()) {
-                        page_table_[victim_id] = frame_id;
+                        _page_table[victim_id] = frame_id;
                         locked_frame.page_id = victim_id;
                         locked_frame.dirty =
                             victim_was_dirty && !victim_flushed;
@@ -213,14 +213,14 @@ common::Result<PageGuard> BufferPoolManager::FetchPage(
                         locked_frame.page_id = common::PageId{};
                         locked_frame.page = Page{};
                         locked_frame.dirty = false;
-                        free_list_.push_back(frame_id);
+                        _free_list.push_back(frame_id);
                     }
                     locked_frame.loading = false;
                     locked_frame.pin_count = 0;
                     if (victim_id.valid()) {
-                        replacer_.Unpin(frame_id);
+                        _replacer.Unpin(frame_id);
                     }
-                    load_cv_.notify_all();
+                    _load_cv.notify_all();
                 }
             }
             if (install_failed) {
@@ -228,7 +228,7 @@ common::Result<PageGuard> BufferPoolManager::FetchPage(
             }
         }
 
-        Frame& frame = *frames_[frame_id];
+        Frame& frame = *_frames[frame_id];
         if (mode == PageLatchMode::kShared) {
             frame.latch.lock_shared();
         } else if (mode == PageLatchMode::kExclusive) {
@@ -249,7 +249,7 @@ common::Result<PageGuard> BufferPoolManager::NewPage(
             "NewPage requires a non-null output page id");
     }
 
-    auto alloc_result = disk_->AllocatePage();
+    auto alloc_result = _disk->AllocatePage();
     if (!alloc_result.ok()) {
         return alloc_result.status();
     }
@@ -264,17 +264,17 @@ common::Result<PageGuard> BufferPoolManager::NewPage(
     bool victim_was_dirty = false;
     bool reserved = false;
     {
-        std::lock_guard<std::mutex> lock(table_mutex_);
+        std::lock_guard<std::mutex> lock(_table_mutex);
         reserved = ReserveFrameForLoadLocked(new_id, frame_id, victim_id,
                                             victim_was_dirty);
     }
     if (!reserved) {
-        (void)disk_->FreePage(new_id);
+        (void)_disk->FreePage(new_id);
         return common::Status::Error(common::ErrorCode::kBufferPoolExhausted,
                                      "all buffer pool frames are pinned");
     }
 
-    Frame& frame = *frames_[frame_id];
+    Frame& frame = *_frames[frame_id];
     common::Status status = common::Status::Ok();
     bool victim_flushed = false;
     if (victim_id.valid() && victim_was_dirty) {
@@ -287,43 +287,43 @@ common::Result<PageGuard> BufferPoolManager::NewPage(
     }
     if (!status.ok()) {
         {
-            std::lock_guard<std::mutex> lock(table_mutex_);
-            auto new_it = page_table_.find(new_id);
-            if (new_it != page_table_.end() &&
+            std::lock_guard<std::mutex> lock(_table_mutex);
+            auto new_it = _page_table.find(new_id);
+            if (new_it != _page_table.end() &&
                 new_it->second == frame_id) {
-                page_table_.erase(new_it);
+                _page_table.erase(new_it);
             }
-            Frame& locked_frame = *frames_[frame_id];
+            Frame& locked_frame = *_frames[frame_id];
             if (victim_id.valid()) {
-                page_table_[victim_id] = frame_id;
+                _page_table[victim_id] = frame_id;
                 locked_frame.page_id = victim_id;
                 locked_frame.dirty = true;
                 locked_frame.loading = false;
                 locked_frame.pin_count = 0;
-                replacer_.Unpin(frame_id);
+                _replacer.Unpin(frame_id);
             } else {
                 locked_frame.page_id = common::PageId{};
                 locked_frame.page = Page{};
                 locked_frame.dirty = false;
                 locked_frame.loading = false;
                 locked_frame.pin_count = 0;
-                free_list_.push_back(frame_id);
+                _free_list.push_back(frame_id);
             }
-            load_cv_.notify_all();
+            _load_cv.notify_all();
         }
-        (void)disk_->FreePage(new_id);
+        (void)_disk->FreePage(new_id);
         return status;
     }
 
     Page page;
     page.Init(PageType::kData, new_id);
     {
-        std::lock_guard<std::mutex> lock(table_mutex_);
+        std::lock_guard<std::mutex> lock(_table_mutex);
         if (victim_id.valid()) {
-            auto old_it = page_table_.find(victim_id);
-            if (old_it != page_table_.end() &&
+            auto old_it = _page_table.find(victim_id);
+            if (old_it != _page_table.end() &&
                 old_it->second == frame_id) {
-                page_table_.erase(old_it);
+                _page_table.erase(old_it);
             }
         }
         frame.page = std::move(page);
@@ -331,15 +331,15 @@ common::Result<PageGuard> BufferPoolManager::NewPage(
         frame.dirty = true;
         frame.loading = false;
         frame.pin_count = 1;
-        replacer_.SetReferenced(frame_id);
-        ++pages_created_;
+        _replacer.SetReferenced(frame_id);
+        ++_pages_created;
         if (victim_id.valid()) {
-            ++evictions_;
+            ++_evictions;
         }
         if (victim_flushed) {
-            ++pages_flushed_;
+            ++_pages_flushed;
         }
-        load_cv_.notify_all();
+        _load_cv.notify_all();
     }
 
     *out_id = new_id;
@@ -362,28 +362,28 @@ common::Status BufferPoolManager::FlushPage(common::PageId id) {
 
     common::FrameId frame_id = common::kInvalidFrameId;
     for (;;) {
-        std::unique_lock<std::mutex> lock(table_mutex_);
-        auto it = page_table_.find(id);
-        if (it == page_table_.end()) {
+        std::unique_lock<std::mutex> lock(_table_mutex);
+        auto it = _page_table.find(id);
+        if (it == _page_table.end()) {
             return common::Status::Ok();
         }
         frame_id = it->second;
-        Frame& frame = *frames_[frame_id];
+        Frame& frame = *_frames[frame_id];
         if (frame.loading) {
-            load_cv_.wait(lock);
+            _load_cv.wait(lock);
             continue;
         }
         ++frame.pin_count;
-        replacer_.Pin(frame_id);
+        _replacer.Pin(frame_id);
         break;
     }
 
-    Frame& frame = *frames_[frame_id];
+    Frame& frame = *_frames[frame_id];
     frame.latch.lock();
 
     bool dirty = false;
     {
-        std::lock_guard<std::mutex> lock(table_mutex_);
+        std::lock_guard<std::mutex> lock(_table_mutex);
         dirty = frame.dirty;
     }
 
@@ -393,9 +393,9 @@ common::Status BufferPoolManager::FlushPage(common::PageId id) {
         if (status.ok()) {
             frame.page.ClearDirty();
             frame.page.UpdateChecksum();
-            std::lock_guard<std::mutex> lock(table_mutex_);
+            std::lock_guard<std::mutex> lock(_table_mutex);
             frame.dirty = false;
-            ++pages_flushed_;
+            ++_pages_flushed;
         }
     }
 
@@ -412,9 +412,9 @@ common::Status BufferPoolManager::FlushAll() {
 
     std::vector<common::PageId> dirty_ids;
     {
-        std::lock_guard<std::mutex> lock(table_mutex_);
-        dirty_ids.reserve(frames_.size());
-        for (const auto& frame_ptr : frames_) {
+        std::lock_guard<std::mutex> lock(_table_mutex);
+        dirty_ids.reserve(_frames.size());
+        for (const auto& frame_ptr : _frames) {
             const Frame& frame = *frame_ptr;
             if (frame.page_id.valid() && frame.dirty && !frame.loading) {
                 dirty_ids.push_back(frame.page_id);
@@ -441,30 +441,30 @@ common::Result<common::PageId> BufferPoolManager::EvictOne(bool flush_dirty) {
     common::PageId victim_id{};
     bool victim_dirty = false;
     {
-        std::lock_guard<std::mutex> lock(table_mutex_);
+        std::lock_guard<std::mutex> lock(_table_mutex);
         if (!SelectVictimLocked(/*allow_dirty=*/flush_dirty, frame_id)) {
             return common::Status::Error(
                 common::ErrorCode::kBufferPoolExhausted,
                 "no evictable page in buffer pool");
         }
-        Frame& frame = *frames_[frame_id];
+        Frame& frame = *_frames[frame_id];
         victim_id = frame.page_id;
         victim_dirty = frame.dirty;
         frame.loading = true;
         frame.pin_count = 1;
     }
 
-    Frame& frame = *frames_[frame_id];
+    Frame& frame = *_frames[frame_id];
     bool victim_flushed = false;
     if (victim_dirty) {
         const common::Status status = WriteBackPage(victim_id, frame.page);
         if (!status.ok()) {
-            std::lock_guard<std::mutex> lock(table_mutex_);
+            std::lock_guard<std::mutex> lock(_table_mutex);
             frame.loading = false;
             frame.pin_count = 0;
             frame.dirty = true;
-            replacer_.Unpin(frame_id);
-            load_cv_.notify_all();
+            _replacer.Unpin(frame_id);
+            _load_cv.notify_all();
             return status;
         }
         victim_flushed = true;
@@ -473,31 +473,31 @@ common::Result<common::PageId> BufferPoolManager::EvictOne(bool flush_dirty) {
     }
 
     {
-        std::lock_guard<std::mutex> lock(table_mutex_);
-        auto it = page_table_.find(victim_id);
-        if (it != page_table_.end() && it->second == frame_id) {
-            page_table_.erase(it);
+        std::lock_guard<std::mutex> lock(_table_mutex);
+        auto it = _page_table.find(victim_id);
+        if (it != _page_table.end() && it->second == frame_id) {
+            _page_table.erase(it);
         }
         frame.page_id = common::PageId{};
         frame.page = Page{};
         frame.dirty = false;
         frame.loading = false;
         frame.pin_count = 0;
-        free_list_.push_back(frame_id);
-        ++evictions_;
+        _free_list.push_back(frame_id);
+        ++_evictions;
         if (victim_flushed) {
-            ++pages_flushed_;
+            ++_pages_flushed;
         }
-        load_cv_.notify_all();
+        _load_cv.notify_all();
     }
     return victim_id;
 }
 
 BufferPoolStats BufferPoolManager::Stats() const {
     BufferPoolStats stats;
-    std::lock_guard<std::mutex> lock(table_mutex_);
-    stats.num_frames = frames_.size();
-    for (const auto& frame_ptr : frames_) {
+    std::lock_guard<std::mutex> lock(_table_mutex);
+    stats.num_frames = _frames.size();
+    for (const auto& frame_ptr : _frames) {
         const Frame& frame = *frame_ptr;
         if (!frame.loading) {
             if (frame.page_id.valid()) {
@@ -513,69 +513,69 @@ BufferPoolStats BufferPoolManager::Stats() const {
             ++stats.dirty_frames;
         }
     }
-    stats.cache_hits = cache_hits_;
-    stats.cache_misses = cache_misses_;
-    stats.evictions = evictions_;
-    stats.pages_flushed = pages_flushed_;
-    stats.pages_created = pages_created_;
-    stats.io_errors = io_errors_;
-    stats.wal_flush_failures = wal_flush_failures_;
+    stats.cache_hits = _cache_hits;
+    stats.cache_misses = _cache_misses;
+    stats.evictions = _evictions;
+    stats.pages_flushed = _pages_flushed;
+    stats.pages_created = _pages_created;
+    stats.io_errors = _io_errors;
+    stats.wal_flush_failures = _wal_flush_failures;
     return stats;
 }
 
 bool BufferPoolManager::IsResident(common::PageId id) const {
-    std::lock_guard<std::mutex> lock(table_mutex_);
-    auto it = page_table_.find(id);
-    if (it == page_table_.end()) {
+    std::lock_guard<std::mutex> lock(_table_mutex);
+    auto it = _page_table.find(id);
+    if (it == _page_table.end()) {
         return false;
     }
-    const Frame& frame = *frames_[it->second];
+    const Frame& frame = *_frames[it->second];
     return !frame.loading;
 }
 
 Page* BufferPoolManager::PageForFrame(common::FrameId frame) noexcept {
     if (frame == common::kInvalidFrameId ||
-        static_cast<std::size_t>(frame) >= frames_.size()) {
+        static_cast<std::size_t>(frame) >= _frames.size()) {
         return nullptr;
     }
-    return &frames_[frame]->page;
+    return &_frames[frame]->page;
 }
 
 void BufferPoolManager::MarkFrameDirty(common::FrameId frame) {
     if (frame == common::kInvalidFrameId ||
-        static_cast<std::size_t>(frame) >= frames_.size()) {
+        static_cast<std::size_t>(frame) >= _frames.size()) {
         return;
     }
-    std::lock_guard<std::mutex> lock(table_mutex_);
-    frames_[frame]->dirty = true;
+    std::lock_guard<std::mutex> lock(_table_mutex);
+    _frames[frame]->dirty = true;
 }
 
 void BufferPoolManager::UnlockFrameLatch(common::FrameId frame,
                                          PageLatchMode mode) noexcept {
     if (frame == common::kInvalidFrameId ||
-        static_cast<std::size_t>(frame) >= frames_.size()) {
+        static_cast<std::size_t>(frame) >= _frames.size()) {
         return;
     }
     if (mode == PageLatchMode::kShared) {
-        frames_[frame]->latch.unlock_shared();
+        _frames[frame]->latch.unlock_shared();
     } else if (mode == PageLatchMode::kExclusive) {
-        frames_[frame]->latch.unlock();
+        _frames[frame]->latch.unlock();
     }
 }
 
 void BufferPoolManager::UnpinFrame(common::FrameId frame) {
     if (frame == common::kInvalidFrameId ||
-        static_cast<std::size_t>(frame) >= frames_.size()) {
+        static_cast<std::size_t>(frame) >= _frames.size()) {
         return;
     }
-    std::lock_guard<std::mutex> lock(table_mutex_);
-    Frame& f = *frames_[frame];
+    std::lock_guard<std::mutex> lock(_table_mutex);
+    Frame& f = *_frames[frame];
     if (f.pin_count > 0) {
         --f.pin_count;
     }
     if (f.pin_count == 0 && !f.loading && f.page_id.valid()) {
-        replacer_.Unpin(frame);
-        load_cv_.notify_all();
+        _replacer.Unpin(frame);
+        _load_cv.notify_all();
     }
 }
 

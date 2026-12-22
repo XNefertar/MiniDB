@@ -93,7 +93,7 @@ private:
 
     friend class PageGuard;
 
-    bool Configured() const noexcept { return valid_; }
+    bool Configured() const noexcept { return _valid; }
     static bool ValidatePageId(common::PageId id) noexcept {
         return id.valid();
     }
@@ -111,23 +111,23 @@ private:
     void UnlockFrameLatch(common::FrameId frame, PageLatchMode mode) noexcept;
     void UnpinFrame(common::FrameId frame);
 
-    std::vector<std::unique_ptr<Frame>> frames_;
-    std::unordered_map<common::PageId, common::FrameId> page_table_;
-    std::vector<common::FrameId> free_list_;
-    ClockReplacer replacer_;
-    mutable std::mutex table_mutex_;
-    std::condition_variable load_cv_;
-    DiskManager* disk_{nullptr};
-    WalFlushCallback wal_flush_;
-    bool valid_{false};
+    std::vector<std::unique_ptr<Frame>> _frames;
+    std::unordered_map<common::PageId, common::FrameId> _page_table;
+    std::vector<common::FrameId> _free_list;
+    ClockReplacer _replacer;
+    mutable std::mutex _table_mutex;
+    std::condition_variable _load_cv;
+    DiskManager* _disk{nullptr};
+    WalFlushCallback _wal_flush;
+    bool _valid{false};
 
-    std::uint64_t cache_hits_{0};
-    std::uint64_t cache_misses_{0};
-    std::uint64_t evictions_{0};
-    std::uint64_t pages_flushed_{0};
-    std::uint64_t pages_created_{0};
-    std::uint64_t io_errors_{0};
-    std::uint64_t wal_flush_failures_{0};
+    std::uint64_t _cache_hits{0};
+    std::uint64_t _cache_misses{0};
+    std::uint64_t _evictions{0};
+    std::uint64_t _pages_flushed{0};
+    std::uint64_t _pages_created{0};
+    std::uint64_t _io_errors{0};
+    std::uint64_t _wal_flush_failures{0};
 };
 
 }  // namespace minidb::storage

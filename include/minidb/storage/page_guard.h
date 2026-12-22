@@ -33,8 +33,8 @@ public:
 
     Page* GetPage() noexcept;
     const Page* GetPage() const noexcept;
-    PageLatchMode Mode() const noexcept { return mode_; }
-    explicit operator bool() const noexcept { return held_; }
+    PageLatchMode Mode() const noexcept { return _mode; }
+    explicit operator bool() const noexcept { return _held; }
 
     // Marks the frame dirty. Callers must also keep the page checksum
     // consistent (SlottedPage does this automatically).
@@ -44,10 +44,10 @@ public:
     void Drop() noexcept;
 
 private:
-    BufferPoolManager* bpm_{nullptr};
-    common::FrameId frame_{common::kInvalidFrameId};
-    PageLatchMode mode_{PageLatchMode::kNone};
-    bool held_{false};
+    BufferPoolManager* _bpm{nullptr};
+    common::FrameId _frame{common::kInvalidFrameId};
+    PageLatchMode _mode{PageLatchMode::kNone};
+    bool _held{false};
 };
 
 }  // namespace minidb::storage

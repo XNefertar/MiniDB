@@ -29,8 +29,8 @@ public:
 
     bool IsEvictable(common::FrameId frame) const noexcept;
 
-    std::size_t EvictableCount() const noexcept { return evictable_; }
-    std::size_t Capacity() const noexcept { return slots_.size(); }
+    std::size_t EvictableCount() const noexcept { return _evictable; }
+    std::size_t Capacity() const noexcept { return _slots.size(); }
 
     void Clear() noexcept;
 
@@ -41,12 +41,12 @@ private:
     };
 
     bool InRange(common::FrameId frame) const noexcept {
-        return static_cast<std::size_t>(frame) < slots_.size();
+        return static_cast<std::size_t>(frame) < _slots.size();
     }
 
-    std::vector<Slot> slots_;
-    std::size_t hand_{0};
-    std::size_t evictable_{0};
+    std::vector<Slot> _slots;
+    std::size_t _hand{0};
+    std::size_t _evictable{0};
 };
 
 }  // namespace minidb::storage
