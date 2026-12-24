@@ -2,7 +2,7 @@
 
 MiniDB 是一个从零设计的分布式关系型数据库系统，目标是在 C++20 / Linux 环境下实现完整的数据库内核与分布式复制、分片查询能力。
 
-> 当前状态：**Phase 0 架构设计完成，Phase 1 基础存储引擎开发中**。已完成 `common` 基础模块（Status/Result、CRC32C、Clock、Config、Logger、CrashPoint 等）、DiskManager 页读写/分配释放/同步/恢复认领、Page 布局与 Slotted Page、BufferPoolManager/PageGuard/ClockReplacer（pin/unpin、并发单次加载、Clock 淘汰、脏页 WAL-before-data 写回与刷盘）；Record/TableHeap、B+Tree、WAL 与恢复尚待实现。
+> 当前状态：**Phase 0 架构设计完成，Phase 1 基础存储引擎开发中**。已完成 `common` 基础模块（Status/Result、CRC32C、Clock、Config、Logger、CrashPoint 等）、DiskManager 页读写/分配释放/同步/恢复认领、Page 布局与 Slotted Page、BufferPoolManager/PageGuard/ClockReplacer（pin/unpin、并发单次加载、Clock 淘汰、脏页 WAL-before-data 写回与刷盘）；当前 92 个单元测试全部通过（common 49 + storage 43）。Record/TableHeap、B+Tree、WAL 与恢复、并发/恢复测试与基准骨架尚待实现。
 
 ## 项目目标
 
@@ -101,7 +101,7 @@ flowchart TB
 | 阶段 | 内容 | 状态 |
 |---|---|---|
 | Phase 0 | 架构设计与文档 | 已完成 |
-| Phase 1 | 基础存储引擎（Common/Page/Buffer Pool/B+Tree/WAL） | 进行中 |
+| Phase 1 | 基础存储引擎（Common/Page/Buffer Pool/B+Tree/WAL） | 进行中（Common、DiskManager、Page/SlottedPage、BufferPool/PageGuard/Clock 已完成；Record/TableHeap 进行中，B+Tree、WAL 与恢复待开始） |
 | Phase 2 | 关系型数据库（Catalog/SQL/Parser/Optimizer/Executor） | 待开始 |
 | Phase 3 | 事务系统（Transaction/MVCC/Lock/Recovery） | 待开始 |
 | Phase 4 | 分布式基础设施（RPC/Cluster/Raft/StateMachine） | 待开始 |
