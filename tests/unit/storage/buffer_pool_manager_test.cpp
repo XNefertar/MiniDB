@@ -408,6 +408,55 @@ TEST(BufferPoolManagerTest, EvictOneHonorsDirtyPolicy) {
     EXPECT_EQ(bpm.Stats().resident_pages, 0u);
 }
 
+TEST(BufferPoolManagerTest, EvictOneFindsReferencedCleanVictim) {
+    MockDiskManager disk;
+    BufferPoolManager bpm(2, &disk);
+
+    common::PageId id0;
+    common::PageId id1;
+    {
+        auto p0 = bpm.NewPage(&id0);
+        ASSERT_TRUE(p0.ok()) << p0.status().ToString();
+        p0.value().Drop();
+        auto p1 = bpm.NewPage(&id1);
+        ASSERT_TRUE(p1.ok()) << p1.status().ToString();
+        p1.value().Drop();
+    }
+
+    auto first_evicted = bpm.EvictOne(/*flush_dirty=*/true);
+    ASSERT_TRUE(first_evicted.ok()) << first_evicted.status().ToString();
+    const common::PageId dirty_remaining =
+        first_evicted.value() == id0 ? id1 : id0;
+
+    common::PageId clean_id;
+    {
+        auto p2 = bpm.NewPage(&clean_id);
+        ASSERT_TRUE(p2.ok()) << p2.status().ToString();
+        p2.value().Drop();
+    }
+    ASSERT_TRUE(bpm.FlushPage(clean_id).ok());
+
+    auto stats = bpm.Stats();
+    EXPECT_EQ(stats.resident_pages, 2u);
+    EXPECT_EQ(stats.dirty_frames, 1u);
+    const auto writes_before = disk.write_ops.load();
+
+    // The clean page's reference bit is set and the dirty page is expected to
+    // be skipped, so the search must wrap around and select the clean page.
+    auto evicted = bpm.EvictOne(/*flush_dirty=*/false);
+    ASSERT_TRUE(evicted.ok()) << evicted.status().ToString();
+    EXPECT_EQ(evicted.value(), clean_id);
+    EXPECT_FALSE(bpm.IsResident(clean_id));
+    EXPECT_TRUE(bpm.IsResident(dirty_remaining));
+    EXPECT_EQ(disk.write_ops.load(), writes_before);
+
+    // Skipped dirty pages must still be evictable after the search finishes.
+    auto dirty_evicted = bpm.EvictOne(/*flush_dirty=*/true);
+    ASSERT_TRUE(dirty_evicted.ok()) << dirty_evicted.status().ToString();
+    EXPECT_EQ(dirty_evicted.value(), dirty_remaining);
+    EXPECT_GT(disk.write_ops.load(), writes_before);
+}
+
 TEST(BufferPoolManagerTest, FlushAllWritesEveryDirtyPage) {
     MockDiskManager disk;
     BufferPoolManager bpm(3, &disk);

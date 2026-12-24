@@ -26,23 +26,34 @@ BufferPoolManager::BufferPoolManager(std::size_t num_frames, DiskManager* disk,
 }
 
 bool BufferPoolManager::SelectVictimLocked(
-    bool allow_dirty, common::FrameId& out_frame) noexcept {
+    bool allow_dirty, common::FrameId& out_frame) {
+    std::vector<common::FrameId> skipped_dirty;
+    auto restore_skipped = [&]() {
+        for (const common::FrameId id : skipped_dirty) {
+            _replacer.Unpin(id);
+        }
+    };
+
     for (std::size_t attempt = 0; attempt < _frames.size(); ++attempt) {
         common::FrameId frame_id = common::kInvalidFrameId;
         if (!_replacer.Victim(&frame_id)) {
-            return false;
+            break;
         }
         Frame& frame = *_frames[frame_id];
         if (frame.pin_count != 0 || frame.loading) {
             continue;
         }
         if (!allow_dirty && frame.dirty) {
-            _replacer.Unpin(frame_id);
+            // Keep the dirty frame out of the candidate set while searching so
+            // it cannot be selected again in this call.
+            skipped_dirty.push_back(frame_id);
             continue;
         }
         out_frame = frame_id;
+        restore_skipped();
         return true;
     }
+    restore_skipped();
     return false;
 }
 

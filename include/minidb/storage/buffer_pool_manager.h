@@ -99,7 +99,7 @@ private:
     }
 
     bool SelectVictimLocked(bool allow_dirty,
-                            common::FrameId& out_frame) noexcept;
+                            common::FrameId& out_frame);
     bool ReserveFrameForLoadLocked(common::PageId new_id,
                                    common::FrameId& out_frame,
                                    common::PageId& old_id,
