@@ -194,20 +194,22 @@ sequenceDiagram
 
 - `Tuple` 为 schema-aware 值集合（`Value`/字节缓冲）+ 32 字节 `RecordHeader`：`begin_ts`、`end_ts`、`prev_version_rid`、`flags`（deleted 等）。见 15 文档。
 - 行编码：null bitmap + 固定长度列 + 变长列 offset/长度 + 变长数据；解码按 `Schema`，支持数值小端编码、字符串长度前缀（4B）与最大记录长度限制（如 8 KiB 保证一页至少容纳多条）。
-- `RID{PageId, uint32 slot_id}`。
+- **Phase 1 实现范围**：`Tuple` 持有 `RecordHeader` 与不透明行负载字节（payload），负责 32 B header 的小端编解码与完整记录（header + payload）序列化；schema-aware 行编解码随 Phase 2 Catalog/SQL 层引入。单条记录上限为 8192 B（含 header），超出返回 `kRecordTooLarge`。
+- `RID{PageId, uint32 slot_id}`；TableHeap 数据页的 slot 0 保留为页链指针，用户记录的 RID 从 slot 1 开始。
 
 ### 5.2 操作流程
 
-- **Insert**：向 TableHeap 的 tail page 尝试插入；满则扩展/使用 free-space map 查找有空闲的页（第一版按页头 `free_space` 链表/简单扫描定位，后续 free-space map）。插入返回 RID。
+- **Insert**：向 TableHeap 的 tail page 尝试插入；满则按页链从头线性扫描已有页的 `SlottedPage` 空闲空间（可触发 compact）复用；仍无空间则分配新页并追加到链尾（第一版未使用 free-space map）。插入返回 RID。
 - **Get**：FetchPage(shared) → 读 slot → 校验 `page_id/slot_id` 有效 → 拷贝记录到 `Tuple` → 返回（不持有 PageGuard）。
 - **Delete**：FetchPage(exclusive) → 标记 slot 删除（或 MVCC 由上层创建 tombstone 版本并更新旧版本 end_ts；物理删除由 GC 完成）。
-- **Update**：MVCC 层调用版本写入：同页空间足够可原地写新版本槽（旧版本保留），否则新页插入；保证旧版本 RID 在 GC 前有效。
-- **Scan**：TableHeap 维护页链（`next_page_id` 写在页头或 meta），迭代器逐页扫描并跳过已删 slot；返回 `Tuple + RID`。
+- **Update**：MVCC 层调用版本写入：同页空间足够可原地写新版本槽（旧版本保留），否则新页插入；保证旧版本 RID 在 GC 前有效。Phase 1 的 `UpdateTuple` 提供底层原地替换（用于非 MVCC 场景与页链修改），MVCC 更新必须插入新版本记录。
+- **Scan**：TableHeap 维护页链，当前实现把 `next_page_id`（8 B 小端，0 表示链尾）存在每页的保留 slot 0 中（保持 Page/SlottedPage 持久化格式不变）；迭代器逐页读取 link、跳过 slot 0 与已删 slot，返回 `Tuple + RID`。空堆（first_page_id 无效）扫描直接结束；重开已有堆时首次写入会沿链解析 tail。
 
 ### 5.3 并发与异常
 
 - 所有记录修改在 exclusive page latch 下；读取在 shared page latch 下拷贝。TableHeap 页链扩展需锁住 tail page 或 meta 页，避免并发分配重复页。
-- 插入无空间返回 `NO_SPACE`（上层应触发扩页/分裂索引）；记录超过页容量返回 `RECORD_TOO_LARGE`。
+- **Phase 1 实现**：TableHeap 用内部 mutex 串行化插入/页链扩展与 tail 解析；迭代器读取当前页时持有 shared PageGuard，跨页前释放旧页 guard。`Get/Update/DeleteTuple` 仅依赖页 latch；slot 0 与无效 PageId 返回 `kInvalidArgument`。
+- 插入无空间返回 `NO_SPACE`（上层应触发扩页/分裂索引）；记录超过页容量返回 `RECORD_TOO_LARGE`；页链断裂/链接 slot 损坏或成环返回 `kPageCorrupted`。
 
 ## 6. B+Tree Index
 
